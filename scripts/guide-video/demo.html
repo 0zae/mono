@@ -1,0 +1,80 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* Mono 스타일 안내 영상: 회색 판 바탕 + 흰 판 + 주황 한 가지 색. 아이폰 틀·파란색 없음 */
+*{box-sizing:border-box;margin:0}
+html,body{width:540px;height:810px;overflow:hidden;background:#F1F1F2;font-family:-apple-system,"Apple SD Gothic Neo",sans-serif;color:#1C1C1E;letter-spacing:-.3px}
+/* 맨 위: Mono 입력칸처럼 생긴 한 줄 안내 */
+.cap{position:absolute;left:40px;right:40px;top:36px;height:66px;border-radius:20px;background:#fff;display:flex;align-items:center;gap:14px;padding:0 22px;font-size:25px;font-weight:600}
+.cap .n{font-size:17px;font-weight:700;color:#FF5A2E;font-variant-numeric:tabular-nums;min-width:30px}
+.cap .n small{color:#C7C7CC;font-weight:600}
+.stage{position:absolute;left:40px;right:40px;top:128px;bottom:40px;overflow:hidden;border-radius:30px}
+.scn{position:absolute;inset:0;border-radius:30px;background:#fff;padding:30px 26px;overflow:hidden}
+/* 1: 단축어 받기 */
+.ic{width:132px;height:132px;border-radius:32px;display:block;margin:34px auto 22px}
+.t1{font-size:26px;font-weight:700;text-align:center}
+.s1{font-size:17px;color:#8E8E93;text-align:center;margin-top:8px}
+.add{position:absolute;left:26px;right:26px;bottom:30px;height:64px;border-radius:20px;background:#1C1C1E;color:#fff;display:grid;place-items:center;font-size:21px;font-weight:600}
+/* 2: 구성 화면 */
+.hd{display:flex;align-items:center;height:58px;font-size:20px;font-weight:700}
+.hd span{flex:1}
+.ok{width:58px;height:58px;border-radius:50%;background:#1C1C1E;display:grid;place-items:center}
+.plate{background:#F1F1F2;border-radius:18px;padding:18px;margin-top:16px;font-size:18px;line-height:1.5}
+.plate .q{font-size:15px;color:#8E8E93;margin-bottom:10px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.chips i{font-style:normal;background:#fff;border-radius:10px;padding:5px 11px;font-size:16px}
+.row{display:flex;align-items:center;gap:12px}
+.row img{width:34px;height:34px;border-radius:9px}
+.row b{color:#FF5A2E;font-weight:600}
+/* 3: Mono 첫 화면 */
+.home{display:flex;flex-direction:column;align-items:center;padding-top:80px}
+.home .logo{height:52px}
+.field{width:100%;height:62px;border-radius:18px;background:#F1F1F2;margin-top:34px;display:flex;align-items:center;padding:0 20px;font-size:19px;color:#AEAEB2}
+.card{width:calc(100% - 14px);height:78px;border-radius:18px;background:#F1F1F2;margin-top:14px;display:flex;align-items:center;gap:14px;padding:0 20px;position:relative}
+.card .ci{width:42px;height:42px;border-radius:12px;background:#fff;display:grid;place-items:center}
+.card .ct{flex:1;line-height:1.3}
+.card .ct b{display:block;font-size:19px}
+.card .ct small{font-size:14px;color:#8E8E93}
+.card .ca{font-size:20px;font-weight:700}
+.under{position:absolute;left:14px;right:14px;bottom:-8px;height:20px;border-radius:0 0 18px 18px;background:#F6F6F7;z-index:-1}
+.finger{position:absolute;width:62px;height:62px;border-radius:50%;background:rgba(255,90,46,.3);border:3px solid #FF5A2E;transform:translate(-50%,-50%);pointer-events:none}
+.ring{position:absolute;border-radius:50%;border:3px solid #FF5A2E;transform:translate(-50%,-50%)}
+</style></head><body>
+<div class="cap"><span class="n" id="n"></span><span id="cap"></span></div>
+<div class="stage">
+ <div class="scn" id="s1"><img class="ic" src="../../public/icon.svg"><div class="t1">Mono 결제 알림 자동 기록</div><div class="s1">카드·은행 앱 알림을 받으면 실행</div>
+  <div class="add" id="b1">단축어 추가</div></div>
+ <div class="scn" id="s2"><div class="hd"><span>Mono 결제 알림</span><div class="ok" id="b2"><svg width="26" height="21" viewBox="0 0 16 13"><path d="M1.5 7 6 11.2 14.5 1.8" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div></div>
+  <div class="plate"><div class="q">이 앱에서 알림이 오면</div><div class="chips"><i>현대카드</i><i>KB Pay</i><i>신한 SOL</i><i>토스</i><i>삼성카드</i><i>카카오뱅크</i></div></div>
+  <div class="plate"><div class="row"><img src="../../public/icon.svg"><span>알림 내용을 <b>Mono</b>로 보내기</span></div></div></div>
+ <div class="scn" id="s3"><div class="home"><img class="logo" src="../../public/logo.svg"><div class="field">어제 H&amp;M 59,900원</div>
+  <div class="card" id="cd"><span class="ci"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#FF5A2E" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5.5" width="18" height="13" rx="3"/><path d="M3 10h18M7 15h4"/></svg></span><span class="ct"><b>스타벅스</b><small>현대카드 · 결제 알림</small></span><span class="ca">6,800원</span><div class="under"></div></div></div></div>
+ <div class="finger" id="f"></div><div class="ring" id="r"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id), cl=(x,a,b)=>Math.min(1,Math.max(0,(x-a)/(b-a))), ease=k=>k<.5?2*k*k:1-Math.pow(-2*k+2,2)/2;
+const spring=k=>k>=1?1:1-Math.cos(k*Math.PI*2.2)*Math.exp(-k*5.5); // 쫀득
+const D=12;
+function render(t){
+  t=t%D;
+  const st = t<4.6?1:t<9?2:3;
+  $("n").innerHTML = `${st}<small>/3</small>`;
+  $("cap").textContent = st===1?"'단축어 추가' 누르기":st===2?"오른쪽 위 ✓ 누르기":"Mono로 돌아오면 끝";
+  const sl2=ease(cl(t,4.4,4.9)), sl3=ease(cl(t,8.8,9.3)), back=ease(cl(t,11.5,12));
+  $("s1").style.transform=`translateX(${-sl2*104}%)`; $("s1").style.opacity = t<4.6?1:back;
+  if(t>11.5) $("s1").style.transform="none";
+  $("s2").style.transform=`translateX(${(1-sl2)*104}%)`; $("s2").style.opacity=1-sl3;
+  $("s3").style.opacity=sl3*(1-back); $("s3").style.transform=`scale(${.97+.03*sl3})`;
+  const k=cl(t,9.6,10.6), c=$("cd");
+  c.style.opacity=cl(t,9.6,9.8); c.style.transform=`translateY(${(1-spring(k))*-60}px)`;
+  let fx,fy,show=0,tap=-1;
+  // 누를 곳 = 버튼의 실제 가운데 (stage 기준). 장면이 멈춰 있을 때만 손가락이 보이므로 그때 잰다
+  const at=id=>{ const a=$(id).getBoundingClientRect(), s=$("f").parentNode.getBoundingClientRect(); return [a.left+a.width/2-s.left, a.top+a.height/2-s.top]; };
+  if(t>.8&&t<4.3){ const q=ease(cl(t,.8,2.2)), [x,y]=at("b1"); fx=x+50*(1-q); fy=y-110*(1-q); show=cl(t,.8,1.1)*(1-cl(t,3.9,4.3)); tap=t-2.4; }
+  else if(t>5.2&&t<8.7){ const q=ease(cl(t,5.2,6.6)), [x,y]=at("b2"); fx=x-150*(1-q); fy=y+260*(1-q); show=cl(t,5.2,5.5)*(1-cl(t,8.3,8.7)); tap=t-6.8; }
+  const f=$("f"), r=$("r");
+  if(show>0){ const press = tap>0&&tap<.35?.82:1; f.style.opacity=show; f.style.left=fx+"px"; f.style.top=fy+"px"; f.style.transform=`translate(-50%,-50%) scale(${press})`; } else f.style.opacity=0;
+  if(tap>0&&tap<.8){ const q=tap/.8, s=40+q*110; r.style.width=r.style.height=s+"px"; r.style.left=fx+"px"; r.style.top=fy+"px"; r.style.opacity=1-q; } else r.style.opacity=0;
+  $("b1").style.transform = st===1&&t>2.4&&t<2.75?"scale(.97)":"none";
+  $("b2").style.transform = st===2?`scale(${1+.07*Math.sin(t*5)})`:"none";
+}
+render(+location.hash.slice(1)||0);
+</script></body></html>

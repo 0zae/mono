@@ -112,23 +112,28 @@ enum MonoPending {
     }
 
     static func registerCategory() {
-        let record = UNNotificationAction(identifier: recordAction, title: "기록", options: [.foreground]) // 누르면 앱이 열리며 바로 기록
+        let record = UNNotificationAction(identifier: recordAction, title: "기록", options: [.foreground]) // 누르면 앱이 열리며 입력칸 아래 '받은 결제'에 카드로 (눌러서 입력칸으로 옮겨 기록)
         let ignore = UNNotificationAction(identifier: ignoreAction, title: "무시", options: [.destructive])
         let cat = UNNotificationCategory(identifier: category, actions: [record, ignore], intentIdentifiers: [], options: [])
-        let all = UNNotificationAction(identifier: recordAllAction, title: "모두 기록", options: [.foreground])
+        let all = UNNotificationAction(identifier: recordAllAction, title: "모아 보기", options: [.foreground]) // 여러 건: 앱의 '받은 결제'에 카드로 쌓임
         let batch = UNNotificationCategory(identifier: batchCategory, actions: [all], intentIdentifiers: [], options: [])
         UNUserNotificationCenter.current().setNotificationCategories([cat, batch])
     }
 
     // 알림에 보일 짧은 요약: 카드 이름 · 금액
-    static func summary(_ text: String) -> String {
+    // 잔액·누적·한도 금액은 결제 금액이 아니므로 먼저 뺀다 (토스: "8,560원 결제 … 잔액 52,087원")
+    static func withoutBalance(_ text: String) -> String {
+        text.replacingOccurrences(of: "(잔액|누적|잔여|한도)(금액|액)?\\s*[:：]?\\s*₩?\\s*[0-9][0-9,]*\\s*원?", with: " ", options: .regularExpression)
+    }
+    static func summary(_ raw: String) -> String {
+        let text = withoutBalance(raw)
         func first(_ pattern: String) -> String? {
             guard let re = try? NSRegularExpression(pattern: pattern),
                   let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
                   let r = Range(m.range(at: 1), in: text) else { return nil }
             return String(text[r])
         }
-        let card = first("([가-힣A-Za-z]{1,8}(?:카드|페이|체크))")
+        let card = first("([가-힣A-Za-z]{1,8}뱅크)") ?? first("([가-힣A-Za-z]{1,8}(?:카드|페이|체크))")
         let amount = first("([0-9][0-9,]*)\\s*원") ?? first("₩\\s*([0-9][0-9,]*)")
         let parts = [card, amount.map { "\($0)원" }].compactMap { $0 }
         if parts.isEmpty { return String(text.prefix(40)) }
@@ -136,7 +141,8 @@ enum MonoPending {
     }
 
     // 알림 글에서 금액(원) 숫자만
-    static func amountValue(_ text: String) -> Int {
+    static func amountValue(_ raw: String) -> Int {
+        let text = withoutBalance(raw)
         guard let re = try? NSRegularExpression(pattern: "([0-9][0-9,]*)\\s*원"),
               let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let r = Range(m.range(at: 1), in: text) else { return 0 }

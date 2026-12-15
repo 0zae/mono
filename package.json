@@ -10,11 +10,13 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "ios": "npx cap sync ios && npx cap open ios"
+    "ios": "npx cap sync ios && npx cap open ios",
+    "ios:deploy": "bash scripts/ios-deploy.sh"
   },
   "dependencies": {
     "@capacitor/core": "^8.6.0",
     "@capacitor/filesystem": "^8.1.5",
+    "@capacitor/haptics": "^8.0.0",
     "@capacitor/ios": "^8.6.0",
     "@capacitor/keyboard": "^8.0.6",
     "@capacitor/preferences": "^8.0.1",

@@ -55,7 +55,30 @@ try { navigator.storage?.persist?.(); } catch {}
 const settings = async () => ({ ...DEFAULT_SETTINGS, ...((await get("kv", "settings")) || {}) });
 const saveSettings = (s) => put("kv", s, "settings");
 const catNames = (s) => [...s.cats.map((c) => c.name), INCOME];
-const geminiKey = async () => ((await get("kv", "gemini")) || {}).key || "";
+// off: 사용자가 'Gemini 사용'을 끈 상태 — 키는 그대로 두고 쓰지만 않는다
+// agreed: Google로 보내는 정보에 동의한 시각. 동의 전에는 키가 있어도 아무것도 보내지 않는다 (App Store 5.1.2 · 국외 이전 고지)
+const geminiRec = async () => (await get("kv", "gemini")) || {};
+const geminiKey = async () => { const g = await geminiRec(); return g.off || !g.agreed ? "" : g.key || ""; };
+// 붙여넣은 키 정리: 앞뒤 공백·따옴표, ".env"에서 통째로 복사한 "GEMINI_API_KEY=" 같은 앞부분을 뗀다
+export const cleanKey = (raw) => String(raw || "").trim().replace(/^["']|["']$/g, "").replace(/^(export\s+)?[A-Z_]+\s*=\s*/, "").replace(/\s+/g, "").replace(/^["']|["']$/g, "");
+// 키 모양 검사: 가려진 키(… 포함)나 이상한 글자가 있으면 진짜 키가 아니다
+const keyShapeOk = (k) => /^[A-Za-z0-9_.\-]{20,}$/.test(k);
+// Google에 실제로 물어보기: ok(쓸 수 있음) / bad(키를 안 받음) / unknown(인터넷·서버 문제로 확인 못 함)
+async function checkKey(key) {
+  try {
+    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(8000) });
+    if (res.ok) return "ok";
+    return [400, 401, 403].includes(res.status) ? "bad" : "unknown";
+  } catch { return "unknown"; }
+}
+// Gemini 실패를 사람 말로: 키 문제 / 한도 / 붐빔 / 그 밖
+function geminiErrorText(e, what) {
+  const st = e?.status || +(String(e?.message || "").match(/Gemini (?:[\w.\-]+ )?(\d{3})/) || [])[1] || 0;
+  if ([400, 401, 403].includes(st)) return "Gemini 키가 올바르지 않아요. 설정 › Gemini에서 키를 다시 넣어 주세요.";
+  if (st === 429) return `Gemini 사용 한도에 걸렸어요. 잠시 뒤 다시 ${what} 주세요.`;
+  if (st >= 500 || /all models failed|timed? ?out|abort/i.test(String(e?.message || ""))) return `Gemini가 지금 붐벼요. 잠시 뒤 다시 ${what} 주세요.`;
+  return `${what === "찍어" ? "영수증을" : ""} 읽지 못했어요. 잠시 뒤 다시 ${what} 주세요.`.trim();
+}
 
 /* ---------- 상호명 기억 ---------- */
 const norm = (s) => String(s || "").toLowerCase().replace(/[\s.,·\-_'"()[\]]/g, "");
@@ -124,12 +147,14 @@ async function materializeRecurring() {
 
 /* ---------- Gemini ---------- */
 // 한 모델에 한 번 요청. parts는 텍스트·이미지 조각, schema는 받고 싶은 JSON 모양
-async function geminiOnce(key, model, parts, schema, timeoutMs, outer, extra) {
+// tools: [{ google_search: {} }] 처럼 넣으면 구글 검색을 해 보고 답한다 (Gemini 3부터 JSON 응답과 함께 쓸 수 있음)
+async function geminiOnce(key, model, parts, schema, timeoutMs, outer, extra, tools) {
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": key },
     body: JSON.stringify({
       contents: [{ role: "user", parts }],
+      ...(tools ? { tools } : {}),
       generationConfig: {
         temperature: 0,
         // 깊은 생각은 필요 없다: 3.x Flash 계열은 생각을 최소로 해서 빠르게
@@ -152,11 +177,11 @@ async function geminiOnce(key, model, parts, schema, timeoutMs, outer, extra) {
 }
 
 // 앞 모델이 붐비거나 한도에 걸리면 다음 모델로. 503(일시적 혼잡)은 같은 모델로 한 번 더
-async function gemini(key, parts, schema, timeoutMs = 12000) {
+async function gemini(key, parts, schema, timeoutMs = 12000, tools, models = GEMINI_MODELS) {
   let lastErr;
-  for (const model of GEMINI_MODELS) {
+  for (const model of models) {
     for (let attempt = 0; attempt < 2; attempt++) {
-      try { return await geminiOnce(key, model, parts, schema, timeoutMs); }
+      try { return await geminiOnce(key, model, parts, schema, timeoutMs, null, null, tools); }
       catch (e) {
         lastErr = e;
         if (!e.retryable) throw e;
@@ -195,50 +220,91 @@ const catLines = (s) => [
   `   - ${INCOME}`,
 ];
 
-function askGemini(key, s, text, memo, methods) {
+// search: true면 구글 검색으로 그 가게가 뭘 하는 곳인지 찾아본 뒤 답한다 (처음 답이 '기타'거나 자신 없을 때만)
+function askGemini(key, s, text, memo, methods, search = false, models = GEMINI_MODELS) {
   const prompt = [
     "너는 한국어 가계부 입력을 이해하는 도우미다.",
     `오늘 날짜: ${new Date().toISOString().slice(0, 10)}`,
     `사용자가 쓴 한 줄: "${text}"`,
     `금액·날짜·결제수단을 뺀 나머지: "${memo}"`,
     `사용자의 결제수단: ${methods.join(", ") || "(없음)"}`,
+    ...(search ? ["", `먼저 구글에서 "${memo}"를 검색해 어떤 가게·서비스인지(업종, 파는 것) 확인하고 그 결과로 답하라. 한국 가게를 우선으로 본다.`] : []),
     "",
-    "할 일:",
+    "할 일 (이 순서대로 생각해서 채운다):",
     "1. merchant: 상호명이나 지출 대상을 찾아 널리 쓰이는 정식 이름으로 바꿔라. 줄임말·오타·영문 표기·지점명을 바로잡아라 (예: 스벅→스타벅스, 맥날→맥도날드, 다이소 강남점→다이소). 확실히 아는 상호가 아니면 사용자가 쓴 그대로 두고, 이름을 지어내거나 덧붙이지 마라. 상호가 없으면 품목이나 용도를 짧게 적어라 (예: 점심, 택시).",
-    "2. category: 아래 분류 중 정확히 하나. 괄호는 그 분류에 속하는 예시. 월급·환급·용돈처럼 돈이 들어온 경우만 수입. 어디에도 안 맞으면 " + FALLBACK + ".",
+    "2. kind: 그 가게나 항목의 업종을 2~6자로 (예: 커피전문점, 편의점, 택시, 술집). 모르는 상호라도 이름에 든 단서(카페·커피·호프·포차·치킨·마트·약국·헤어 같은 말, 가게 이름에 흔한 표현)로 가장 그럴듯한 업종을 짐작하라. 그런 단서가 하나도 없는 낯선 고유 이름이면 동네에 가장 흔한 음식점이나 카페로 보고, 옷가게·서점처럼 근거 없는 특정 업종을 지어내지 마라.",
+    "3. confident: 상호와 업종을 확실히 안다면 true, 짐작이면 false.",
+    "4. category: 위 kind에 맞는 분류를 아래에서 정확히 하나. 괄호는 그 분류에 속하는 예시일 뿐 전부가 아니다. 월급·환급·용돈처럼 돈이 들어온 경우만 수입. 짐작이라도 가장 그럴듯한 분류를 고르고, " + FALLBACK + "는 가게 이름도 품목도 아닌 글(뜻을 알 수 없는 글자, 개인 송금 등)에만 쓴다. 처음 보는 가게 이름이라는 이유로 쓰지 마라.",
     ...catLines(s),
-    "3. kind: 그 가게나 항목의 업종을 2~6자로 (예: 커피전문점, 편의점, 택시).",
-    "4. confident: 상호를 확실히 안다면 true, 추측이면 false.",
     "5. payment: 카드사·간편결제·현금 같은 결제수단이 적혀 있으면 그 이름 (예: 현대카드, 토스페이), 없으면 빈 문자열. merchant에는 결제수단·금액·날짜를 절대 넣지 마라.",
   ].join("\n");
-  return gemini(key, [{ text: prompt }], {
+  const schema = {
     type: "OBJECT",
     properties: {
-      merchant: { type: "STRING" }, category: { type: "STRING", enum: catNames(s) }, kind: { type: "STRING" },
-      confident: { type: "BOOLEAN" }, payment: { type: "STRING" },
+      merchant: { type: "STRING" }, kind: { type: "STRING" }, confident: { type: "BOOLEAN" },
+      category: { type: "STRING", enum: catNames(s) }, payment: { type: "STRING" },
     },
-    required: ["merchant", "category", "kind", "confident", "payment"],
+    required: ["merchant", "kind", "confident", "category", "payment"],
+    propertyOrdering: ["merchant", "kind", "confident", "category", "payment"], // 업종을 먼저 정하고 분류를 고르게
+  };
+  // 검색은 Gemini 3 계열만 JSON 응답과 함께 된다 → 3.x 모델만 시도
+  return search
+    ? gemini(key, [{ text: prompt }], schema, 20000, [{ google_search: {} }], GEMINI_MODELS.filter((m) => /^gemini-3/.test(m)))
+    : gemini(key, [{ text: prompt }], schema, 12000, undefined, models);
+}
+
+// 정확한 모델(3.5-flash)은 가끔 10초 넘게 답이 없다 → 3.5초 뒤 빠른 lite에도 같이 묻는다.
+// 정확한 답이 오면 그걸, lite가 확실하다고 하면 기다리지 않고 그걸, 아니면 정확한 쪽을 기다렸다가 정한다
+function askBest(key, s, text, memo, methods) {
+  const ask = (models) => askGemini(key, s, text, memo, methods, false, models).then((r) => ({ r }), (e) => ({ e }));
+  const [best, ...quick] = GEMINI_MODELS;
+  return new Promise((resolve, reject) => {
+    let open = 1, sure, guess, err, started = false;
+    const take = (kind) => (x) => {
+      open--;
+      if (x.r) {
+        if (kind === "best") x.r.best = true; // 정확한 모델의 답
+        if (kind === "best" || (x.r.confident && x.r.category !== FALLBACK)) sure = x.r; else guess = x.r;
+      } else if (!err?.status) err = x.e;
+      if (sure) { clearTimeout(timer); return resolve(sure); }
+      if (kind === "best" && !started) return startQuick();
+      // lite도 모르는 상호인데 정확한 쪽이 멈춰 있으면 한 번 더 묻는다 (새 요청은 보통 1~2초에 답이 온다)
+      if (kind === "quick" && x.r && open) { open++; ask([best]).then(take("best")); return; }
+      if (!open) guess ? resolve(guess) : reject(err);
+    };
+    const startQuick = () => { if (started) return; started = true; clearTimeout(timer); open++; ask(quick).then(take("quick")); };
+    const timer = setTimeout(startQuick, 3500);
+    ask([best]).then(take("best"));
   });
 }
+let searchOffUntil = 0; // 구글 검색 한도가 없는 키(무료)면 한동안 검색을 시도하지 않는다
 
 // 영수증 사진 읽기: 상호, 최종 결제 금액, 날짜, 결제수단
 // 결제 알림 글(애플페이 정보, 카드 승인 문자) 해석. Gemini가 있으면 Gemini, 없으면 규칙
+// 가맹점 이름 뒤에 붙는 결제대행사 꼬리표 떼기: 쿠팡전용_KCP → 쿠팡
+function cleanMerchant(m) {
+  const c = String(m || "").replace(/(전용)?\s*[_\-]\s*(KCP|NHN\s?KCP|이니시스|KG이니시스|INICIS|나이스|NICE|토스페이먼츠|다날|페이플)\s*$/i, "").trim();
+  return c || String(m || "");
+}
 export function parsePaymentRule(text) {
-  const t = text.replace(/\s+/g, " ");
+  // 잔액·누적·한도 금액은 결제 금액이 아니다 (토스: "8,560원 결제 / 토스뱅크 체크카드 | 쿠팡전용_KCP / 잔액 52,087원")
+  const t = text.replace(/\s+/g, " ").replace(/(잔액|누적|잔여|한도)(금액|액)?\s*[:：]?\s*₩?\s*[0-9][0-9,]*\s*원?/g, " ");
   const cancel = /취소|승인거절|거절/.test(t);
   // 금액: "원"이 붙은 숫자 → ₩숫자 → (애플페이처럼) 날짜·시간·카드번호가 아닌 100 이상 숫자
   const amt = (t.match(/([0-9][0-9,]*)\s*원/) || t.match(/₩\s*([0-9][0-9,]*)/) ||
     t.replace(/\(\d+\)|\d{1,2}[\/.]\d{1,2}|\d{1,2}:\d{2}/g, " ").match(/(?:^|\s)(\d[\d,]{2,})(?=\s|$)/) || [])[1];
-  const card = (t.match(/([가-힣A-Za-z]{1,8}(?:카드|페이|체크))/) || [])[1] || "";
+  // 은행 체크카드는 은행 이름으로 ("토스뱅크 체크카드" → 토스뱅크)
+  const bank = t.match(/([가-힣A-Za-z]{1,8}뱅크)(?:\s*체크카드|\s*카드)?/);
+  const card = bank ? bank[1] : (t.match(/([가-힣A-Za-z]{1,8}(?:카드|페이|체크))/) || [])[1] || "";
   let date = "";
   const md = t.match(/(\d{1,2})[\/.](\d{1,2})(?!\d)/);
   if (md) { const y = new Date().getFullYear(); date = `${y}-${pad2(+md[1])}-${pad2(+md[2])}`; }
   // 상호: 금액·카드·날짜·시간·흔한 문구를 뺀 나머지에서 마지막 덩어리
   let rest = t.replace(/\[[^\]]*\]/g, " ").replace(/\([^)]*\)/g, " ").replace(/([0-9][0-9,]*)\s*원/g, " ").replace(/₩\s*[0-9,]+/g, " ")
-    .replace(/\d{1,2}[\/.]\d{1,2}/g, " ").replace(/\d{1,2}:\d{2}/g, " ").replace(card, " ")
+    .replace(/\d{1,2}[\/.]\d{1,2}/g, " ").replace(/\d{1,2}:\d{2}/g, " ").replace(bank ? bank[0] : card, " ")
     .replace(/(승인|일시불|할부|\d+개월|누적|잔액|체크|신용|사용|결제|Web발신|국외|해외|\*+|[가-힣]\*[가-힣]?님?)/g, " ");
-  const words = rest.replace(/[()\[\]·,:]/g, " ").split(" ").map((w) => w.trim()).filter((w) => w && !/^[\d,]+$/.test(w) && w !== "취소");
-  return { merchant: words.slice(-2).join(" ") || words[0] || "", total: amt ? Number(amt.replace(/,/g, "")) : 0, date, payment: card, cancel };
+  const words = rest.replace(/[()\[\]·,:|]/g, " ").split(" ").map((w) => w.trim()).filter((w) => w && !/^[\d,]+$/.test(w) && w !== "취소");
+  return { merchant: cleanMerchant(words.slice(-2).join(" ")), total: amt ? Number(amt.replace(/,/g, "")) : 0, date, payment: card, cancel };
 }
 async function parsePayment(key, s, text) {
   if (!key) return parsePaymentRule(text);
@@ -246,7 +312,7 @@ async function parsePayment(key, s, text) {
     "아래는 한국의 결제 알림 글이다(애플페이 거래 정보이거나 카드사 승인 문자). 가계부에 기록할 정보를 뽑아라.",
     `오늘 날짜: ${new Date().toISOString().slice(0, 10)}`,
     `글: """${text}"""`,
-    "1. merchant: 가맹점 정식 상호(지점명·법인 표기 제외). 2. total: 실제 결제 금액(원, 숫자). 누적·잔액·한도 금액이 아니다.",
+    "1. merchant: 가맹점 정식 상호(지점명·법인 표기 제외). 2. total: 실제 결제 금액(원, 숫자). 누적·잔액·한도 금액이 아니다. 결제 금액이 글에 없으면 0.",
     "3. date: 결제 날짜 YYYY-MM-DD(없으면 빈 문자열). 4. payment: 카드사·결제수단 이름 그대로(예: 현대카드).",
     "5. category: 아래 중 하나.", ...catLines(s),
     "6. cancel: 승인 취소·거절 문자면 true. 7. isPayment: 결제 알림이 아니면 false.",
@@ -259,7 +325,7 @@ async function parsePayment(key, s, text) {
       required: ["merchant", "total", "date", "payment", "category", "cancel", "isPayment"],
     });
     if (!r.isPayment) return { ...parsePaymentRule(text), total: 0 };
-    return r;
+    return { ...r, merchant: cleanMerchant(r.merchant) };
   } catch (e) { return parsePaymentRule(text); }
 }
 
@@ -299,15 +365,26 @@ export async function readReceipt(key, s, { data, mime }) {
 async function understand({ text = "", memo = "", methods = [] }) {
   const s = await settings();
   const hit = await get("merchants", norm(memo));
-  if (hit && catNames(s).includes(hit.cat)) return { merchant: hit.name, category: hit.cat, source: "memory" };
+  // 예전에 Gemini가 '기타'로 기억해 둔 건 무시하고 다시 묻는다 (사용자가 직접 기타로 고친 건 그대로)
+  if (hit && catNames(s).includes(hit.cat) && (hit.cat !== FALLBACK || hit.src === "user")) return { merchant: hit.name, category: hit.cat, source: "memory" };
   const key = await geminiKey();
   if (!key || !memo.trim()) return { source: "none" };
-  const r = await askGemini(key, s, text, memo, methods);
+  let r = await askBest(key, s, text, memo, methods);
   if (!catNames(s).includes(r.category)) r.category = FALLBACK;
+  // 처음 답이 '기타'거나 모르는 상호면 구글 검색으로 한 번 더 (예: 미스터몽크처럼 동네 가게 이름)
+  if ((r.category === FALLBACK || !r.confident) && Date.now() > searchOffUntil) {
+    try {
+      const g = await askGemini(key, s, text, memo, methods, true);
+      if (catNames(s).includes(g.category) && (g.category !== FALLBACK || r.category === FALLBACK)) r = g;
+    } catch (e) { if (e.status === 429) searchOffUntil = Date.now() + 6 * 3600e3; console.warn("[gemini] 검색 실패", e.status || e.message); }
+  }
   const base = (r.payment ? memo.replace(r.payment, " ") : memo).replace(/\s+/g, " ").trim() || memo;
   if (!r.confident || !r.merchant?.trim()) r.merchant = base;
-  await learn(s, base, r.merchant, r.category, "gemini");
-  return { merchant: r.merchant, category: r.category, kind: r.kind, confident: r.confident, payment: r.payment || "", source: "gemini" };
+  // '기타'는 기억하지 않는다: 기억해 두면 다음부터 Gemini에 다시 묻지 않고 계속 기타로 들어간다
+  // 짐작(confident=false)도 기억하지 않는다: 틀린 짐작이 굳지 않게
+  if (r.category !== FALLBACK && r.confident) await learn(s, base, r.merchant, r.category, "gemini");
+  return { merchant: r.merchant, category: r.category, kind: r.kind, confident: r.confident, payment: r.payment || "", source: "gemini",
+    guess: !r.confident && !r.best }; // guess: 빠른 모델의 짐작 → 앱을 다음에 열 때 정확한 모델에 다시 묻는다
 }
 
 /* ---------- 설정 정리 ---------- */
@@ -315,15 +392,16 @@ function cleanSettings(s, b) {
   if (Number(b.budget) > 0) s.budget = Math.round(Number(b.budget));
   if (Array.isArray(b.methods)) s.methods = b.methods.filter((x) => x && x.id && x.name)
     .map((x) => ({ id: String(x.id), name: String(x.name), alias: Array.isArray(x.alias) ? x.alias.map(String) : [],
-      ...(["card", "cash", "pay", "bank", "point"].includes(x.kind) ? { kind: x.kind } : {}) }));
+      ...(["card", "cash", "pay", "bank", "point"].includes(x.kind) ? { kind: x.kind } : {}), ...(x.skip === true ? { skip: true } : {}) }));
   if (typeof b.def === "string") s.def = b.def;
   if (["default", "liquid"].includes(b.skin)) s.skin = b.skin;
+  if (typeof b.inPick === "boolean") s.inPick = b.inPick; // 편집 창 카테고리 휠에 수입 보이기
   if (b.links && typeof b.links === "object") s.links = { pay: Number(b.links.pay) || 0, sms: Number(b.links.sms) || 0 };
   if (Array.isArray(b.cats)) {
     const seen = new Set([INCOME]);
     const cats = b.cats.filter((c) => c && c.id && String(c.name || "").trim())
       .map((c) => ({ id: String(c.id), name: String(c.name).trim().slice(0, 10), color: COLORS.includes(c.color) || isHex(c.color) ? c.color : (OLD_COLORS[c.color] || "lime"),
-        keys: Array.isArray(c.keys) ? c.keys.map((k) => String(k).trim()).filter(Boolean).slice(0, 200) : [] }))
+        keys: Array.isArray(c.keys) ? c.keys.map((k) => String(k).trim()).filter(Boolean).slice(0, 200) : [], ...(c.skip === true ? { skip: true } : {}) }))
       .filter((c) => !seen.has(c.name) && seen.add(c.name));
     if (!cats.some((c) => c.name === FALLBACK)) cats.push({ id: "etc", name: FALLBACK, color: "lime", keys: [] });
     s.cats = cats;
@@ -364,7 +442,7 @@ export async function localApi(method, path, body = {}) {
     await addNewDefaultCats();
     await materializeRecurring();
     const items = (await getAll("items")).sort((a, b) => b.d.localeCompare(a.d) || b.ts - a.ts);
-    return { items, settings: await settings(), ai: !!(await geminiKey()) };
+    return { items, settings: await settings(), ai: !!(await geminiKey()), aiAgreed: !!(await geminiRec()).agreed, aiSet: !!(await geminiRec()).key, aiBad: !!(await geminiRec()).key && !keyShapeOk((await geminiRec()).key) };
   }
   if (name === "items" && method === "POST") {
     if (!body.id || !body.d || !body.a) throw new Error("id, d, a가 필요해요.");
@@ -402,7 +480,7 @@ export async function localApi(method, path, body = {}) {
       return { merchant: r.merchant, total: Math.round(r.total), date: /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : "", payment: r.payment || "", category: r.category };
     } catch (e) {
       console.warn("[receipt]", e.message);
-      return { error: e.status === 429 ? "Gemini 사용 한도에 걸렸어요. 잠시 뒤 다시 찍어 주세요." : "영수증을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요." };
+      return { error: geminiErrorText(e, "찍어") };
     }
   }
   if (name === "payment" && id === "parse" && method === "POST") {
@@ -414,16 +492,32 @@ export async function localApi(method, path, body = {}) {
   }
   if (name === "understand" && method === "POST") {
     try { return await understand(body); }
-    catch (e) { console.warn("[understand]", e.message); return { source: "error", error: e.message }; }
+    catch (e) { console.warn("[understand]", e.message); return { source: "error", error: e.message, badKey: [400, 401, 403].includes(e.status) }; }
   }
 
   // Gemini 키: 이 기기 안에만 저장, 백업 파일에도 넣지 않는다
-  if (name === "gemini" && method === "GET") { const k = await geminiKey(); return { set: !!k, hint: k ? k.slice(0, 4) + "…" + k.slice(-4) : "" }; }
-  if (name === "gemini" && method === "PUT") {
-    const key = String(body.key || "").trim();
-    if (key) await put("kv", { key }, "gemini"); else await del("kv", "gemini");
-    return { set: !!key };
+  if (name === "gemini" && method === "GET") {
+    const g = await geminiRec(), k = g.key || "";
+    // bad: 예전에 저장된 키가 진짜 키 모양이 아니면(가려진 키를 붙여넣은 경우 등) 화면에 알린다
+    return { set: !!k, on: !!k && !g.off && !!g.agreed, agreed: !!g.agreed, bad: !!k && !keyShapeOk(k), hint: k ? k.slice(0, 4) + "…" + k.slice(-4) : "" };
   }
+  // 키 바꾸기 {key}, 켜기/끄기 {on}. 빈 키로는 지우지 않는다 (지우기는 DELETE만 — 실수로 날아가지 않게)
+  if (name === "gemini" && method === "PUT") {
+    const g = await geminiRec();
+    const key = cleanKey(body.key);
+    if (key) {
+      // 저장 전에 확인: 모양이 틀리면 바로 거절, Google이 안 받는 키도 거절 (인터넷 문제로 확인 못 하면 저장은 한다)
+      if (!keyShapeOk(key)) return { error: /…|\.\.\./.test(key) ? "가려진 키(…)예요. 전체 키를 복사해 붙여넣어 주세요." : "키 모양이 아니에요. AI Studio에서 키를 다시 복사해 주세요." };
+      if (!body.skipCheck && (await checkKey(key)) === "bad") return { error: "Google이 이 키를 받지 않아요. 키를 다시 복사해 주세요." };
+      g.key = key; delete g.off;
+    }
+    if (body.agree === true) g.agreed = g.agreed || Date.now();
+    if (typeof body.on === "boolean" && g.key) { if (body.on) delete g.off; else g.off = true; }
+    if (g.key) await put("kv", g, "gemini");
+    return { set: !!g.key, on: !!g.key && !g.off && !!g.agreed, agreed: !!g.agreed };
+  }
+  // 지우기: 되돌리기용으로 지운 키를 돌려준다 (화면에 남기지 않고 실행 취소에만 씀)
+  if (name === "gemini" && method === "DELETE") { const g = await geminiRec(); await del("kv", "gemini"); return { set: false, on: false, undo: g }; }
 
   if (name === "export" && method === "GET")
     return { app: "mono", version: 1, exportedAt: new Date().toISOString(), settings: s, items: await getAll("items"), merchants: await getAll("merchants") };
